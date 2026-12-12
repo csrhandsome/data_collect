@@ -6,16 +6,21 @@ import { Button } from '../ui/Button'
 
 export function EpisodeAnnotation({
   episode,
+  currentTime = 0,
   onSaved,
   disabled = false,
   inferenceResult = false,
 }: {
   episode: EpisodeDetail
+  currentTime?: number
   onSaved: (episode: EpisodeDetail) => void
   disabled?: boolean
   inferenceResult?: boolean
 }) {
   const [success, setSuccess] = useState(episode.success ?? null)
+  const [criticalPhaseTime, setCriticalPhaseTime] = useState<number | null>(
+    episode.critical_phase_time_s ?? null,
+  )
   const [pending, setPending] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [saved, setSaved] = useState(false)
@@ -31,9 +36,10 @@ export function EpisodeAnnotation({
 
   useEffect(() => {
     setSuccess(episode.success ?? null)
-  }, [episode.success])
+    setCriticalPhaseTime(episode.critical_phase_time_s ?? null)
+  }, [episode.success, episode.critical_phase_time_s])
 
-  async function annotate(value: boolean | null) {
+  async function annotate(payload: { success?: boolean | null; critical_phase_time_s?: number | null }) {
     if (submitting.current || disabled) return
     submitting.current = true
     setPending(true)
@@ -42,10 +48,11 @@ export function EpisodeAnnotation({
     try {
       const result = await postJson<EpisodeDetail>(
         `${episodeUrl(episode.dataset_id, episode.episode_index)}/annotation`,
-        { success: value, expected_saved_at_ns: episode.saved_at_ns },
+        { ...payload, expected_saved_at_ns: episode.saved_at_ns },
       )
       if (mounted.current) {
         setSuccess(result.success)
+        setCriticalPhaseTime(result.critical_phase_time_s ?? null)
         setSaved(true)
         onSaved(result)
       }
@@ -58,6 +65,8 @@ export function EpisodeAnnotation({
   }
 
   const status = success === null ? '未标注' : success ? '成功' : '失败'
+  const phaseStatus =
+    criticalPhaseTime == null ? '关键阶段：未标记' : `关键阶段：${criticalPhaseTime.toFixed(2)}s 起`
   return (
     <section
       aria-label="片段结果标注"
@@ -71,7 +80,9 @@ export function EpisodeAnnotation({
             {inferenceResult ? '本次推理结果' : '片段结果'} · {episodeLabel(episode.episode_index)}
           </h2>
           <p role="status" className="font-mono text-[11px] text-muted-foreground">
-            {pending ? '正在保存标注…' : `当前结果：${status}${saved ? ' · 已保存' : ''}`}
+            {pending
+              ? '正在保存标注…'
+              : `当前结果：${status} · ${phaseStatus}${saved ? ' · 已保存' : ''}`}
           </p>
           {disabled ? (
             <p className="mt-1 text-xs text-muted-foreground">
@@ -79,24 +90,44 @@ export function EpisodeAnnotation({
             </p>
           ) : null}
         </div>
-        <div className="flex flex-wrap gap-2" role="group" aria-label="选择片段结果">
-          {(
-            [
-              [true, '成功'],
-              [false, '失败'],
-              [null, '未标注'],
-            ] as const
-          ).map(([value, label]) => (
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap gap-2" role="group" aria-label="选择片段结果">
+            {(
+              [
+                [true, '成功'],
+                [false, '失败'],
+                [null, '未标注'],
+              ] as const
+            ).map(([value, label]) => (
+              <Button
+                key={label}
+                variant={success === value ? 'primary' : 'secondary'}
+                aria-pressed={success === value}
+                disabled={pending || disabled}
+                onClick={() => void annotate({ success: value })}
+              >
+                {label}
+              </Button>
+            ))}
+          </div>
+          <div className="flex flex-wrap gap-2 border-l border-foreground pl-2" role="group" aria-label="标注关键阶段">
             <Button
-              key={label}
-              variant={success === value ? 'primary' : 'secondary'}
-              aria-pressed={success === value}
+              variant={criticalPhaseTime != null ? 'primary' : 'secondary'}
               disabled={pending || disabled}
-              onClick={() => void annotate(value)}
+              data-testid="set-critical-phase"
+              onClick={() => void annotate({ critical_phase_time_s: Math.max(0, currentTime) })}
             >
-              {label}
+              设 {currentTime.toFixed(2)}s 为关键起点
             </Button>
-          ))}
+            <Button
+              variant="secondary"
+              disabled={pending || disabled || criticalPhaseTime == null}
+              data-testid="clear-critical-phase"
+              onClick={() => void annotate({ critical_phase_time_s: null })}
+            >
+              清除关键阶段
+            </Button>
+          </div>
         </div>
       </div>
       {error ? (

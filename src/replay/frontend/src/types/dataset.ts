@@ -34,6 +34,7 @@ export interface EpisodeDetail extends EpisodeSummary {
   dataset_id: string
   blocks: DataFeature[]
   success: boolean | null
+  critical_phase_time_s?: number | null
   saved_at_ns: string | null
 }
 

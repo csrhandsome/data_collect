@@ -2,6 +2,7 @@
 
 import threading
 import time
+from contextlib import nullcontext
 from uuid import uuid4
 
 
@@ -59,6 +60,9 @@ class Subscription:
             min_hz=expected_hz * float(self.monitoring.get("min_rate_ratio", 0.8)),
             timeout_s=timeout_s,
         )
+
+    def pause_diagnostics(self):
+        return self._diagnostics.pause() if self._diagnostics is not None else nullcontext()
 
     def poll(self, timeout_sec, *, limit=8):
         """Handle pending callbacks on the caller thread. No background spin required."""

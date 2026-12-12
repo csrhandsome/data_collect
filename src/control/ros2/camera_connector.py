@@ -73,6 +73,9 @@ class Ros2Cameras(Ros2Node[CameraPair]):
     def _wait_ready(self, timeout):
         self._source.wait(self._ready, timeout)
 
+    def pause_diagnostics(self):
+        return self._source.pause_diagnostics()
+
     def _setup(self, node):
         from rclpy.qos import qos_profile_sensor_data
         from sensor_msgs.msg import Image

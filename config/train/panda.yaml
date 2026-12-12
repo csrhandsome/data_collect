@@ -64,7 +64,7 @@ control:
   ee_filter_coeff: 0.35
   # 原值 600.0；调低至 300.0 以降低接触桌面/物体时的接触力，减少触发 Reflex
   ee_translational_stiffness: 300.0
-  ee_rotational_stiffness: 30.0
+  ee_rotational_stiffness: 45.0  # 原值 30.0；提高旋转跟随刚度，减少末端旋转滞后与发飘
   ee_nullspace_stiffness: 0.5
   max_target_translation_m: 0.15
   max_target_rotation_rad: 2.0
@@ -102,7 +102,8 @@ gripper:
     # 5090 上 /dev/video0~5、10~15 为 RealSense D435，DH5 触觉相机为 /dev/video6 和 /dev/video8
     right_camera_device: /dev/v4l/by-path/pci-0000:00:14.0-usb-0:5.3.2:1.0-video-index0
     left_camera_device: /dev/v4l/by-path/pci-0000:00:14.0-usb-0:5.3.3:1.0-video-index0
-    camera_fps: 30
+    camera_fps: 120  # DH5 双路 MJPG 采集目标帧率，独立于 LeRobot 的 camera.fps。
+    camera_poll_interval_s: 0.0  # 由相机读取阻塞等待新帧，无需额外轮询休眠。
 tactile:
   enabled: true
   # 左右相机可分别指定普通 USB RGB 或 RealSense。留空沿用 gripper.dh5 的设备号。
@@ -129,15 +130,15 @@ vr:
     topic: /vr/input
     startup_timeout_s: 10
   long_press_s: 0.5
-  position_alpha: 0.6
-  rotation_alpha: 0.6  # 减少旋转输入的滤波拖尾；越大越跟手，也会保留更多手柄抖动。
+  position_alpha: 0.85
+  rotation_alpha: 0.85  # 减少旋转输入的滤波拖尾；越大越跟手，也会保留更多手柄抖动。
   stale_after_s: 0.5
   translation_gain: 1.0
-  rotation_gain: 0.4
+  rotation_gain: 1.0
   translation_limit_m: 0.5
-  rotation_limit_rad: 1.2
+  rotation_limit_rad: 2.5
   max_translation_speed_m_s: 0.5
-  max_rotation_speed_rad_s: 2.0
+  max_rotation_speed_rad_s: 3.0
   enable_rotation: true
 reactive_desk:
   reactive_desk_enabled: true

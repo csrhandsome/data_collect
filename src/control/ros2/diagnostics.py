@@ -3,6 +3,7 @@
 import json
 import time
 from collections import deque
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 
 
@@ -21,6 +22,7 @@ class StreamStatistics:
     _samples: deque = field(default_factory=deque)
     _reported_invalid: int = 0
     source_age_s: float | None = None
+    _resumed_at: float | None = None
 
     def tick(self, valid=True, *, now=None, source_age_s=None):
         now = time.monotonic() if now is None else now
@@ -31,6 +33,12 @@ class StreamStatistics:
             self.last_valid = now
         else:
             self.invalid += 1
+
+    def resume(self, now):
+        self._resumed_at = now
+        self._samples.clear()
+        self._samples.append((now, self.received))
+        self._reported_invalid = self.invalid
 
     def snapshot(self, now=None):
         now = time.monotonic() if now is None else now
@@ -47,6 +55,8 @@ class StreamStatistics:
         state, reason, message = "ok", "ok", "接收正常"
         if now - self.started < self.startup_grace_s:
             state, reason, message = "waiting", "starting", "订阅启动中"
+        elif self._resumed_at is not None and now - self._resumed_at < self.timeout_s:
+            state, reason, message = "waiting", "resuming", "复位结束，等待相机帧"
         elif self.last_received is None:
             state, reason, message = "warning", "no_messages", "尚未收到消息，请检查发布节点和 QoS"
         elif age > self.timeout_s:
@@ -75,6 +85,7 @@ class SubscriptionDiagnostics:
         self.node, self.component, self.config = node, component, config
         self._array_type, self._status_type, self._value_type = DiagnosticArray, DiagnosticStatus, KeyValue
         self.streams = []
+        self.paused = False
         self.publisher = node.create_publisher(DiagnosticArray, "/diagnostics", 10)
         self.timer = node.create_timer(1.0, self.publish)
 
@@ -101,6 +112,19 @@ class SubscriptionDiagnostics:
 
         return self.node.create_subscription(message_type, topic, receive, qos)
 
+    @contextmanager
+    def pause(self):
+        self.paused = True
+        self.publish()
+        try:
+            yield
+        finally:
+            self.paused = False
+            now = time.monotonic()
+            for stream in self.streams:
+                stream.resume(now)
+            self.publish()
+
     def publish(self, *, stopped=False):
         # Diagnostics must never change control or recording behavior.
         try:
@@ -110,6 +134,8 @@ class SubscriptionDiagnostics:
                 values = stream.snapshot()
                 if stopped:
                     values.update(state="stopped", reason="stopped", message="订阅已停止")
+                elif self.paused:
+                    values.update(state="waiting", reason="resetting", message="机械臂复位中，相机采集暂停")
                 status = self._status_type()
                 status.name = f"data_collect/subscription/{self.component}/{stream.topic}"
                 status.hardware_id = "data_collect"

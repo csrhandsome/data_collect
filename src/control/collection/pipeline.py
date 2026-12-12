@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, nullcontext
 
 import numpy as np
 
@@ -38,6 +38,7 @@ def run_collection(config, *, dry_run=False, max_steps=0):
         )
         cameras = make_cameras(config, dry_run)
         stack.callback(cameras.close)
+        pause_camera_diagnostics = getattr(cameras, "pause_diagnostics", nullcontext)
         vr = make_vr(config, dry_run)
         stack.callback(vr.close)
         microphone = (
@@ -62,7 +63,8 @@ def run_collection(config, *, dry_run=False, max_steps=0):
                 logger.info("Audio enabled: preserving synchronous capture boundaries")
             stack.callback(recorder.close)
         if config.get("robot", {}).get("move_to_start", True):
-            arm.move_to_start()
+            with pause_camera_diagnostics():
+                arm.move_to_start()
         arm.start_stream()
         resampler = VRResampler(float(config.get("vr", {}).get("stale_after_s", 0.5)))
         mapper = EEMapper(config.get("vr", {}))
@@ -188,7 +190,8 @@ def run_collection(config, *, dry_run=False, max_steps=0):
                     command_sent=command_sent,
                 )
                 if reset_requested:
-                    reset_robot(arm)
+                    with pause_camera_diagnostics():
+                        reset_robot(arm)
                     state = arm.read()
                     target_gripper = state.gripper.commanded_open_ratio
                     mapper.suspend_until_release(state)

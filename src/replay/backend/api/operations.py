@@ -86,6 +86,11 @@ def start(payload: StartOperation, registry: Registry, manager: Manager):
     return manager.start(payload.kind, command, dataset_id=payload.dataset_id, episode_index=index)
 
 
+@router.post("/{operation_id}/critical-phase", response_model=Operation)
+def critical_phase(operation_id: str, manager: Manager):
+    return manager.mark_critical_phase(operation_id)
+
+
 @router.post("/{operation_id}/stop", response_model=Operation)
 def stop(operation_id: str, manager: Manager):
     return manager.stop(operation_id)

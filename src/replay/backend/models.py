@@ -2,7 +2,7 @@
 
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 
 class APIModel(BaseModel):
@@ -53,13 +53,21 @@ class EpisodeDetail(EpisodeSummary):
     dataset_id: str
     blocks: list[Feature]
     success: StrictBool | None = None
+    critical_phase_time_s: float | None = None
     saved_at_ns: str | None = None
 
 
 class EpisodeAnnotation(APIModel):
     model_config = ConfigDict(extra="forbid")
-    success: StrictBool | None
+    success: StrictBool | None = None
+    critical_phase_time_s: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     expected_saved_at_ns: str | None = None
+
+    @model_validator(mode="after")
+    def _require_change(self):
+        if not ({"success", "critical_phase_time_s"} & self.model_fields_set):
+            raise ValueError("Provide success or critical_phase_time_s")
+        return self
 
 
 class LatestEpisode(APIModel):

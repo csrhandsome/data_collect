@@ -94,6 +94,8 @@ export function useOperations(
     busy: pending || isOperationActive(operation),
     start: (kind: OperationKind, datasetId?: string, episodeIndex?: number) =>
       mutate('/api/operations', { kind, dataset_id: datasetId, episode_index: episodeIndex }),
+    markCriticalPhase: () =>
+      operation ? mutate(`/api/operations/${operation.id}/critical-phase`) : Promise.resolve(false),
     stop: () =>
       operation ? mutate(`/api/operations/${operation.id}/stop`) : Promise.resolve(false),
     retry: () => {

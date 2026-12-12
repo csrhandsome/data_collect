@@ -310,3 +310,58 @@ def test_delete_api_runs_public_deleter_on_temporary_copy(copy_dataset, tmp_path
         detail = client.get(f"/api/datasets/{dataset_id}").json()
         assert detail["total_episodes"] == 2
         assert client.get(f"/api/datasets/{dataset_id}/episodes/1").status_code == 200
+
+
+def test_operation_manager_routes_inference_config_and_critical_phase(tmp_path):
+    train_cfg = tmp_path / "train.yaml"
+    inf_cfg = tmp_path / "inference.yaml"
+    manager = OperationManager(config_path=train_cfg, inference_config_path=inf_cfg)
+    assert manager.command("collect") == ["uv", "run", "vr_collect", "--config", str(train_cfg)]
+    assert manager.command("inference") == [
+        "uv",
+        "run",
+        "python",
+        "-m",
+        "inference",
+        "--config",
+        str(inf_cfg),
+        "--record",
+    ]
+
+    with TestClient(create_app(tmp_path, manager)) as client:
+        script = (
+            "import os, pathlib, signal, sys, time; "
+            "signal.signal(signal.SIGINT, lambda *_: sys.exit(0)); "
+            "flag = pathlib.Path(os.environ['DATA_COLLECT_CRITICAL_PHASE_FILE']); "
+            "print('READY', flush=True); "
+            "deadline = time.monotonic() + 5\n"
+            "while not flag.exists() and time.monotonic() < deadline:\n"
+            "    time.sleep(0.01)\n"
+            "if flag.exists():\n"
+            "    print('{\"event\": \"critical_phase_entered\"}', flush=True)\n"
+            "time.sleep(5)"
+        )
+        operation = manager.start("inference", [sys.executable, "-u", "-c", script])
+        control_dir = manager._critical_phase_dir
+        assert control_dir is not None and control_dir.exists()
+        deadline = time.monotonic() + 5
+        while "READY" not in manager.snapshot().logs:
+            assert time.monotonic() < deadline
+            time.sleep(0.02)
+        response = client.post(f"/api/operations/{operation.id}/critical-phase")
+        assert response.status_code == 200
+        assert response.json()["critical_phase_marked"] is True
+        assert client.post("/api/operations/missing/critical-phase").status_code == 404
+        client.post(f"/api/operations/{operation.id}/stop")
+        finished = wait_finished(manager)
+        assert finished.critical_phase_marked is True
+        assert not control_dir.exists()
+        assert client.post(f"/api/operations/{operation.id}/critical-phase").status_code == 409
+
+    collect_manager = OperationManager()
+    collect_op = collect_manager.start("collect", [sys.executable, "-u", "-c", "import time; time.sleep(2)"])
+    try:
+        with TestClient(create_app(tmp_path, collect_manager)) as client:
+            assert client.post(f"/api/operations/{collect_op.id}/critical-phase").status_code == 422
+    finally:
+        collect_manager.close()

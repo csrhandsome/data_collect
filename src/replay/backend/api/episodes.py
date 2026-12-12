@@ -6,7 +6,7 @@ from replay.backend.api.operations import Manager
 from replay.backend.dependencies import get_registry
 from replay.backend.models import EpisodeAnnotation, EpisodeDetail, EpisodeList
 from replay.backend.registry import DatasetRegistry
-from replay.backend.services.annotate_episode import annotate_episode
+from replay.backend.services.annotate_episode import _UNSET, annotate_episode
 from replay.backend.services.get_dataset import get_dataset
 from replay.backend.services.get_episode import get_episode
 
@@ -35,5 +35,14 @@ def annotation(
 ) -> EpisodeDetail:
     with manager.annotation_access():
         return annotate_episode(
-            registry, dataset_id, episode_index, payload.success, payload.expected_saved_at_ns
+            registry,
+            dataset_id,
+            episode_index,
+            success=payload.success if "success" in payload.model_fields_set else _UNSET,
+            expected_saved_at_ns=payload.expected_saved_at_ns,
+            critical_phase_time_s=(
+                payload.critical_phase_time_s
+                if "critical_phase_time_s" in payload.model_fields_set
+                else _UNSET
+            ),
         )

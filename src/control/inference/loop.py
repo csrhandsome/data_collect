@@ -2,10 +2,12 @@
 
 import json
 import logging
+import os
 import sys
 import threading
 import time
 from contextlib import ExitStack
+from pathlib import Path
 
 import numpy as np
 
@@ -161,11 +163,18 @@ def _execute_inference(
             stack.callback(recorder.close)
             recorder.start()
         arm.start_stream()
-        worker = PolicyWorker(client, int(cfg["execute_steps"]))
+        async_mode = cfg.get("execution_mode", "synchronous") == "asynchronous"
+        blend_duration_ns = round(float(cfg.get("blend_duration_s", 0.08)) * 1e9)
+        worker = PolicyWorker(
+            client,
+            int(cfg["model_horizon"]) if async_mode else int(cfg["execute_steps"]),
+        )
         stack.callback(worker.close)
         resampler, mapper = VRResampler(), EEMapper(config.get("vr", {}))
         rate = FixedRate(config["control"]["frequency_hz"])
         gate = FreshCameraPair()
+        critical_flag_env = os.environ.get("DATA_COLLECT_CRITICAL_PHASE_FILE")
+        critical_flag_path = Path(critical_flag_env) if critical_flag_env else None
         plan = None
         prev_plan = None
         plan_switch_ns = 0
@@ -179,8 +188,6 @@ def _execute_inference(
         target_gripper = arm.read().gripper.commanded_open_ratio
         control_source = "BASE"
         policy_step_id = actor_version = None
-        async_mode = cfg.get("execution_mode", "synchronous") == "asynchronous"
-        blend_duration_ns = round(float(cfg.get("blend_duration_s", 0.08)) * 1e9)
 
         def remember_gripper(ratio):
             nonlocal target_gripper
@@ -210,8 +217,12 @@ def _execute_inference(
                     discard_requested = sample.discard
                     logger.info("Discarding inference episode" if sample.discard else "Saving inference episode")
                     break
-                if recorder is not None and sample.enter_critical_phase:
-                    recorder.enter_critical_phase(now)
+                if recorder is not None and recorder.critical_phase_start_ns is None and (
+                    sample.enter_critical_phase
+                    or (critical_flag_path is not None and critical_flag_path.exists())
+                ):
+                    if recorder.enter_critical_phase(now):
+                        print(json.dumps({"event": "critical_phase_entered"}), flush=True)
                 # A guarded takeover stays with the operator until a fresh release,
                 # including while VR is stale; do not silently resume the policy.
                 enabled = sample.enabled or mapper.waiting_for_release

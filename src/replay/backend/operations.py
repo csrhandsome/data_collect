@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import signal
 import subprocess
+import tempfile
 import threading
 import uuid
 from collections import deque
@@ -33,6 +35,7 @@ class Operation(BaseModel):
     finished_at: str | None = None
     return_code: int | None = None
     result_episode: LatestEpisode | None = None
+    critical_phase_marked: bool = False
     logs: list[str] = Field(default_factory=list)
 
 
@@ -43,6 +46,7 @@ class OperationManager:
         *,
         runtime_command: list[str] | None = None,
         config_path: Path | None = None,
+        inference_config_path: Path | None = None,
         simulate: bool = False,
         max_steps: int = 60,
         pythonpath: str | None = None,
@@ -50,12 +54,15 @@ class OperationManager:
         self.repo_root = repo_root
         self.runtime_command = runtime_command
         self.config_path = config_path
+        self.inference_config_path = inference_config_path
         self.simulate = simulate
         self.max_steps = max_steps
         self.pythonpath = pythonpath
         self._lock = threading.RLock()
         self._operation: Operation | None = None
         self._process: subprocess.Popen | None = None
+        self._critical_phase_dir: Path | None = None
+        self._critical_phase_file: Path | None = None
         self._logs: deque[str] = deque(maxlen=80)
         self._thread: threading.Thread | None = None
         self._closed = False
@@ -70,8 +77,13 @@ class OperationManager:
                 "replay": ["uv", "run", "python", "-m", "replay.scripts.replay_robot"],
                 "delete": ["uv", "run", "episode-delete"],
             }[kind].copy()
-        if kind != "delete" and self.config_path:
-            command.extend(["--config", str(self.config_path)])
+        selected_config = (
+            self.inference_config_path
+            if kind == "inference" and self.inference_config_path is not None
+            else self.config_path
+        )
+        if kind != "delete" and selected_config:
+            command.extend(["--config", str(selected_config)])
         if kind == "inference":
             command.append("--record")
         command.extend(args or [])
@@ -112,6 +124,12 @@ class OperationManager:
             env.pop("PYTHONPATH", None)
             if self.pythonpath is not None:
                 env["PYTHONPATH"] = self.pythonpath
+            control_dir: Path | None = None
+            flag_path: Path | None = None
+            if kind == "inference":
+                control_dir = Path(tempfile.mkdtemp(prefix="data-collect-critical-"))
+                flag_path = control_dir / "enter_critical_phase"
+                env["DATA_COLLECT_CRITICAL_PHASE_FILE"] = str(flag_path)
             try:
                 self._process = subprocess.Popen(
                     command,
@@ -126,7 +144,11 @@ class OperationManager:
                     start_new_session=True,
                 )
             except OSError as exc:
+                if control_dir is not None:
+                    shutil.rmtree(control_dir, ignore_errors=True)
                 raise ReplayError(503, "无法启动任务，请检查程序安装及运行日志。") from exc
+            self._critical_phase_dir = control_dir
+            self._critical_phase_file = flag_path
             self._logs.clear()
             self._operation = Operation(
                 id=uuid.uuid4().hex,
@@ -156,6 +178,8 @@ class OperationManager:
                                 episode = event["episode"]
                                 result_episode = LatestEpisode.model_validate(episode) if episode is not None else None
                                 inference_finished = True
+                            elif event.get("event") == "critical_phase_entered":
+                                self._operation.critical_phase_marked = True
                         except (ValueError, KeyError):
                             pass
             code = process.wait()
@@ -178,6 +202,29 @@ class OperationManager:
                 operation.finished_at = datetime.now(timezone.utc).isoformat()
         finally:
             process.stdout.close()
+            with self._lock:
+                control_dir = self._critical_phase_dir
+                self._critical_phase_dir = None
+                self._critical_phase_file = None
+            if control_dir is not None:
+                shutil.rmtree(control_dir, ignore_errors=True)
+
+    def mark_critical_phase(self, operation_id: str) -> Operation:
+        with self._lock:
+            operation = self._operation
+            if operation is None or operation.id != operation_id:
+                raise ReplayError(404, "任务不存在或已被更新。")
+            if operation.kind != "inference":
+                raise ReplayError(422, "仅策略推理任务支持标记关键阶段。")
+            if operation.state != "running":
+                raise ReplayError(409, "推理任务未在运行中，无法标记关键阶段。")
+            if not operation.critical_phase_marked:
+                if self._critical_phase_file is None:
+                    raise ReplayError(500, "推理任务未初始化关键阶段通道。")
+                self._critical_phase_file.write_text("1\n", encoding="utf-8")
+                operation.critical_phase_marked = True
+                self._logs.append("已从网页标记进入关键阶段。")
+            return self.snapshot()
 
     def stop(self, operation_id: str) -> Operation:
         with self._lock:

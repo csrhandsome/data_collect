@@ -12,6 +12,7 @@ export interface Operation {
   finished_at: string | null
   return_code: number | null
   result_episode?: LatestEpisode | null
+  critical_phase_marked?: boolean
   logs: string[]
 }
 

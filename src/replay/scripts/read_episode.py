@@ -19,11 +19,28 @@ def read_episode(root: Path, episode_index: int) -> dict:
     if stamp is not None and (isinstance(stamp, bool) or not isinstance(stamp, int) or stamp <= 0):
         raise ValueError("Invalid episode publication timestamp")
     # Nanosecond epoch values exceed JavaScript's exact integer range.
-    result.update(success=success, saved_at_ns=str(stamp) if stamp is not None else None)
     frames = sync.get("frame_records", [])
+    if frames and len(frames) != episode["length"]:
+        raise ValueError("Sync frame count disagrees with episode")
+    marker = sync.get("critical_phase_start_monotonic_ns")
+    if marker is not None and (isinstance(marker, bool) or not isinstance(marker, int) or marker < 0):
+        raise ValueError("Invalid critical phase timestamp")
+    start_ns = (
+        int(frames[0]["host_frame_monotonic_ns"])
+        if frames
+        else sync.get("episode_start_monotonic_ns")
+    )
+    critical_phase_time_s = (
+        max(0.0, (marker - int(start_ns)) / 1e9)
+        if marker is not None and start_ns is not None
+        else None
+    )
+    result.update(
+        success=success,
+        critical_phase_time_s=critical_phase_time_s,
+        saved_at_ns=str(stamp) if stamp is not None else None,
+    )
     if frames:
-        if len(frames) != episode["length"]:
-            raise ValueError("Sync frame count disagrees with episode")
         result["duration_s"] = (
             frames[-1]["host_frame_monotonic_ns"] - frames[0]["host_frame_monotonic_ns"]
         ) / 1e9 + 1 / info["fps"]

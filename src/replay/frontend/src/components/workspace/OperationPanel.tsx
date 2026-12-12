@@ -127,6 +127,17 @@ export function OperationPanel({
               {labels[operation.kind]} · {states[operation.state]}
             </button>
           ) : null}
+          {operation?.kind === 'inference' && operation.state === 'running' ? (
+            <Button
+              variant={operation.critical_phase_marked ? 'secondary' : 'primary'}
+              disabled={tasks.pending || Boolean(operation.critical_phase_marked)}
+              data-testid="mark-critical-phase"
+              onClick={() => void tasks.markCriticalPhase()}
+            >
+              <Icon name="check" size={14} />
+              {operation.critical_phase_marked ? '已进入关键阶段' : '标记关键阶段'}
+            </Button>
+          ) : null}
           {canStop ? (
             <Button
               disabled={tasks.pending || operation?.state === 'stopping'}
@@ -213,7 +224,7 @@ export function OperationPanel({
             <p className="mt-3 max-w-2xl text-sm leading-relaxed text-muted-foreground">
               {value === 'collect'
                 ? '开启采集后，使用 VR 手柄操作并保存片段。新片段保存后可自动切到回放，查看相机、轨迹并标注结果。'
-                : '开始推理后，策略控制机械臂与夹爪。结束推理会保存片段并返回起始姿态，再切到回放查看和标注本次结果。'}
+                : '开始推理后，策略控制机械臂与夹爪。无需 VR 也可直接点击「标记关键阶段」记录关键接触起点；结束推理会保存片段并返回起始姿态，再切到回放标注结果。'}
             </p>
             {mode === value && operation ? (
               <div

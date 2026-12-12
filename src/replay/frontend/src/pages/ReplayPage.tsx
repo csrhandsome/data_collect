@@ -313,6 +313,7 @@ export function ReplayPage() {
                 <EpisodeAnnotation
                   key={selectionKey}
                   episode={episode.data}
+                  currentTime={playback.time}
                   onSaved={episode.update}
                   disabled={inferenceActive}
                   inferenceResult={isInferenceResult}

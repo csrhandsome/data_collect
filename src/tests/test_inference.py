@@ -1,5 +1,6 @@
 import copy
 import time
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -291,63 +292,144 @@ def test_execution_mode_config_validation():
         validate(cfg)
 
 
+def _load_real_joint_trajectory(start=460, length=150):
+    path = (
+        Path(__file__).resolve().parents[2]
+        / "data/dataset/franka_lerobot_7_6_audio_v3_mp4/data/chunk-000/file-000.parquet"
+    )
+    if not path.exists():
+        pytest.skip(f"Dataset parquet not found: {path}")
+    pq = pytest.importorskip("pyarrow.parquet")
+    table = pq.read_table(path, columns=["actions"])
+    return np.asarray(table["actions"][start : start + length].to_pylist(), dtype=np.float64)
+
+
 def test_action_plan_interpolation_ee_and_joint():
-    actions = np.array(
+    real_joint_actions = _load_real_joint_trajectory(start=460, length=50)
+    joint_plan = ActionPlan(0, real_joint_actions, np.zeros(6))
+    # At 30 fps: step 2 is at 100ms, step 3 is at 133.333ms; sample at 116.667ms (midpoint).
+    mid_joint, idx = joint_plan.at(116_666_667, 30.0, interpolate=True, action_space="joint")
+    assert idx == 2
+    np.testing.assert_allclose(
+        mid_joint, 0.5 * (real_joint_actions[2] + real_joint_actions[3]), atol=1e-6
+    )
+
+    ee_actions = np.array(
         [
-            [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
-            [1.0, 2.0, 3.0, 0.0, 0.0, 1.0, 1.0],
+            [0.400, 0.010, 0.300, 3.100, 0.050, -0.100, 1.0],
+            [0.410, 0.020, 0.310, 3.100, 0.050, 0.300, 0.6],
         ],
         dtype=np.float64,
     )
-    plan = ActionPlan(0, actions, np.zeros(6))
+    ee_plan = ActionPlan(0, ee_actions, np.zeros(6))
     # At 30 fps: step 0 is at 33.333ms, step 1 is at 66.667ms; midpoint is 50ms.
-    mid_ee, idx = plan.at(50_000_000, 30.0, interpolate=True, action_space="ee")
+    mid_ee, idx = ee_plan.at(50_000_000, 30.0, interpolate=True, action_space="ee")
     assert idx == 0
-    np.testing.assert_allclose(mid_ee[:3], [0.5, 1.0, 1.5], atol=1e-6)
-    np.testing.assert_allclose(mid_ee[3:6], [0.0, 0.0, 0.5], atol=1e-6)
-    np.testing.assert_allclose(mid_ee[6], 0.5, atol=1e-6)
-
-    mid_joint, _ = plan.at(50_000_000, 30.0, interpolate=True, action_space="joint")
-    np.testing.assert_allclose(mid_joint, 0.5 * (actions[0] + actions[1]), atol=1e-6)
+    np.testing.assert_allclose(mid_ee[:3], [0.405, 0.015, 0.305], atol=1e-6)
+    np.testing.assert_allclose(mid_ee[3:6], [3.100, 0.050, 0.100], atol=1e-4)
+    np.testing.assert_allclose(mid_ee[6], 0.8, atol=1e-6)
 
 
 def test_asynchronous_mode_requeues_immediately_and_blends(monkeypatch):
     from control.direct.fake import FakeBackend
 
-    class FastAsyncPolicy(SlowPolicy):
+    real_traj = _load_real_joint_trajectory(start=460, length=150)
+
+    class DelayedAsyncPolicy(SlowPolicy):
+        server_metadata = {
+            **SlowPolicy.server_metadata,
+            "action_space": "joint",
+            "action_dim": 8,
+            "action_horizon": 50,
+        }
+
+        def __init__(self):
+            super().__init__()
+            self.first_exec_obs_s = None
+
         def infer(self, obs):
             self.calls += 1
-            self.observation_times.append(float(obs["monotonic_ts"]))
-            time.sleep(0.05)
-            pose = obs["observation.ee_pose"].copy()
-            # Alternate small offset between chunks after the first plan to exercise overlap blending.
-            if self.calls >= 7 and self.calls % 2 == 1:
-                pose[0] += 0.01
-            return {"actions": np.tile(np.r_[pose, 1.0], (50, 1))}
+            obs_s = float(obs["monotonic_ts"])
+            self.observation_times.append(obs_s)
+            time.sleep(0.2)
+            if self.calls <= 5:
+                return {"actions": real_traj[:50].copy()}
+            if self.first_exec_obs_s is None:
+                self.first_exec_obs_s = obs_s
+            offset = min(max(0, round((obs_s - self.first_exec_obs_s) * 30.0)), len(real_traj) - 50)
+            return {"actions": real_traj[offset : offset + 50].copy()}
 
     cfg = copy.deepcopy(load_config(INFERENCE_CONFIG))
     cfg["observation"]["wrist_image_left"] = True
     cfg["control"]["frequency_hz"] = 100.0
+    cfg["inference"]["action_space"] = "joint"
     cfg["inference"]["execution_mode"] = "asynchronous"
     cfg["inference"]["blend_duration_s"] = 0.08
     cfg["inference"]["execute_steps"] = 10
 
     backend = FakeBackend()
-    ee_x = []
+    backend.q = real_traj[0, :7].copy()
+    backend.position = real_traj[0, :3].copy()
+    recorded = []
     orig_target = backend.target
 
     def record_target(position, quaternion, nullspace):
-        ee_x.append(float(position[0]))
+        recorded.append((time.monotonic_ns(), np.asarray(position, dtype=np.float64).copy()))
         return orig_target(position, quaternion, nullspace)
 
     backend.target = record_target
     monkeypatch.setattr("control.direct.fake.FakeBackend", lambda: backend)
-    policy = FastAsyncPolicy()
-    stats = run_inference(cfg, dry_run=True, max_steps=60, policy=policy)
-    assert stats["ticks"] == 60
-    # Over ~0.6s with 0.05s inference time, asynchronous mode submits >5 requests
-    # (vs <=3 in synchronous mode with execute_steps=10 @ 30 Hz).
-    assert stats["requests"] >= 5
-    # Targets sent to the backend should not jump by the full 0.01m chunk delta in one 10ms tick.
-    assert len(ee_x) > 10
-    assert np.max(np.abs(np.diff(ee_x))) < 0.008
+    policy = DelayedAsyncPolicy()
+    stats = run_inference(cfg, dry_run=True, max_steps=100, policy=policy)
+    assert stats["ticks"] == 100
+    # With 200ms inference delay over 1.0s (100 ticks @ 100 Hz), asynchronous mode
+    # submits ~5 requests and keeps executing without starving past execute_steps=10.
+    assert stats["requests"] >= 4
+    assert len(recorded) >= 70
+
+    # Compare executed 100 Hz trajectory against interpolated ground-truth real trajectory via MSE.
+    gt_plan = ActionPlan(round(policy.first_exec_obs_s * 1e9), real_traj, np.zeros(6))
+    errors = []
+    for t_ns, pos in recorded:
+        gt_action, _ = gt_plan.at(t_ns, 30.0, interpolate=True, action_space="joint")
+        if gt_action is not None:
+            errors.append(pos - gt_action[:3])
+    assert len(errors) >= 60
+    mse = float(np.mean(np.square(errors)))
+    assert mse < 1e-5
+
+
+def test_inference_marks_critical_phase_via_control_file_without_vr(tmp_path, monkeypatch):
+    import json
+
+    cfg = copy.deepcopy(load_config(INFERENCE_CONFIG))
+    cfg["robot"]["backend"] = "panda"
+    cfg["robot"]["activate_fci"] = False
+    cfg["ros2"]["enabled"] = False
+    cfg["camera"]["backend"] = "direct"
+    cfg["audio"]["backend"] = "direct"
+    cfg["gripper"]["type"] = "franka"
+    cfg["tactile"]["enabled"] = False
+    cfg["observation"]["wrist_image_left"] = True
+    cfg["dataset"]["root"] = str(tmp_path)
+    cfg["dataset"]["date"] = "20261125"
+    cfg["inference"]["enable_vr_takeover"] = False
+    flag_file = tmp_path / "enter_critical_phase"
+    monkeypatch.setenv("DATA_COLLECT_CRITICAL_PHASE_FILE", str(flag_file))
+
+    class TriggeringPolicy(SlowPolicy):
+        def infer(self, obs):
+            response = super().infer(obs)
+            if self.calls == 7:
+                flag_file.write_text("1\n", encoding="utf-8")
+            return response
+
+    stats = run_inference(cfg, dry_run=True, max_steps=60, record=True, policy=TriggeringPolicy())
+    assert stats["episode"] is not None
+    root = tmp_path / "inference/franka_lerobot_20261125"
+    sync = json.loads((root / "episode_000000.sync.json").read_text())
+    assert sync["critical_phase_annotation_version"] == 1
+    assert isinstance(sync["critical_phase_start_monotonic_ns"], int)
+    rows = [json.loads(line) for line in (root / "episode_000000.actions.jsonl").read_text().splitlines() if line]
+    assert any(not row["in_critical_phase"] for row in rows)
+    assert any(row["in_critical_phase"] for row in rows)

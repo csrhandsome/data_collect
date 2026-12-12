@@ -64,9 +64,16 @@ class HealthAggregator:
     def snapshot(self, publishers, *, now=None):
         now = time.monotonic() if now is None else now
         topics = []
+        control_alive = any(
+            report.get("component") == "data_collect_control"
+            and report["state"] != "stopped"
+            and now - receipt <= 3
+            for receipt, report in self.reports.values()
+        )
         for name, (receipt, report) in self.reports.items():
             row = {**report, "id": name}
-            if now - receipt > 3 and row["state"] != "stopped":
+            resetting = row["reason"] == "resetting" and control_alive
+            if now - receipt > 3 and row["state"] != "stopped" and not resetting:
                 row.update(state="warning", reason="subscriber_stale", message="采集订阅心跳中断，可能已退出或阻塞")
             topics.append(row)
         active = {row["topic"] for row in topics if row["state"] != "stopped"}

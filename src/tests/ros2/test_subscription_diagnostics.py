@@ -14,10 +14,10 @@ from control.ros2.diagnostics_bridge import HealthAggregator, expected_topics
 from control.ros2.health_store import read_health, write_health
 
 
-def diagnostic(topic="/camera", state="ok", reason="ok"):
-    values = dict(topic=topic, state=state, reason=reason, message=reason, component="camera", source="subscriber")
+def diagnostic(topic="/camera", state="ok", reason="ok", component="camera"):
+    values = dict(topic=topic, state=state, reason=reason, message=reason, component=component, source="subscriber")
     return SimpleNamespace(status=[SimpleNamespace(
-        name=f"data_collect/subscription/camera/{topic}",
+        name=f"data_collect/subscription/{component}/{topic}",
         values=[SimpleNamespace(key=key, value=json.dumps(value)) for key, value in values.items()],
     )])
 
@@ -37,6 +37,32 @@ def test_statistics_startup_timeout_low_rate_invalid_and_recovery():
     assert stream.snapshot(4.3)["state"] == "ok"
     assert stream.snapshot(5.5)["reason"] == "timeout"
     assert stream.invalid == 1
+
+
+def test_camera_rate_window_restarts_after_reset():
+    stream = StreamStatistics("/camera", min_hz=5, timeout_s=1, window_s=5, startup_grace_s=0, started=0)
+    stream.tick(now=1)
+    stream.snapshot(1)
+    stream.resume(6)
+    assert stream.snapshot(6)["reason"] == "resuming"
+    for i in range(1, 11):
+        stream.tick(now=6 + i / 10)
+    assert stream.snapshot(7)["state"] == "ok"
+    assert stream.snapshot(8.1)["reason"] == "timeout"
+
+
+def test_camera_heartbeat_is_expected_to_pause_during_reset(monkeypatch):
+    now = [0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    aggregator = HealthAggregator()
+    aggregator.receive(diagnostic(state="waiting", reason="resetting"))
+    now[0] = 4
+    aggregator.receive(diagnostic("/robot_state", component="data_collect_control"))
+    report = aggregator.snapshot({"/camera": True})
+    assert report["topics"][0]["reason"] == "resetting"
+    assert not report["events"]
+    now[0] = 8
+    assert aggregator.snapshot({"/camera": True})["topics"][0]["reason"] == "subscriber_stale"
 
 
 def test_aggregator_distinguishes_discovery_actual_subscriptions_and_stalled_executor(monkeypatch):

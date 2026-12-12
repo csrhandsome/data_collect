@@ -157,3 +157,42 @@ def test_latest_episode_uses_publication_time_across_datasets(copy_dataset, tmp_
         }
         update_sync(first, 2, {"success": True})
         assert client.get("/api/datasets/latest-episode").json() == response.json()
+
+
+def test_critical_phase_annotation_preserves_success_and_validates_bounds(copy_dataset):
+    root = copy_dataset()
+    prefix = "/api/datasets/demo_v30/episodes/0"
+    with TestClient(create_app(root)) as client:
+        base = client.get(prefix)
+        assert base.status_code == 200
+        length = base.json()["length"]
+    frames = [{"host_frame_monotonic_ns": 1_000_000_000 + i * 33_333_333} for i in range(length)]
+    update_sync(root, 0, {"frame_records": frames, "success": True, "saved_at_ns": 555})
+    with TestClient(create_app(root)) as client:
+        response = client.get(prefix)
+        assert response.status_code == 200, response.text
+        initial = response.json()
+        assert initial["critical_phase_time_s"] is None
+        marked = client.post(f"{prefix}/annotation", json={"critical_phase_time_s": 0.1})
+        assert marked.status_code == 200, marked.text
+        assert marked.json()["success"] is True
+        assert marked.json()["critical_phase_time_s"] == pytest.approx(0.1)
+        # Updating success later keeps the critical phase timestamp intact.
+        resaved = client.post(f"{prefix}/annotation", json={"success": False})
+        assert resaved.status_code == 200
+        assert resaved.json()["success"] is False
+        assert resaved.json()["critical_phase_time_s"] == pytest.approx(0.1)
+        # Exceeding episode end frame is rejected.
+        assert client.post(f"{prefix}/annotation", json={"critical_phase_time_s": 99.0}).status_code == 422
+        assert client.post(f"{prefix}/annotation", json={"critical_phase_time_s": -0.1}).status_code == 422
+        cleared = client.post(f"{prefix}/annotation", json={"critical_phase_time_s": None})
+        assert cleared.status_code == 200
+        assert cleared.json()["critical_phase_time_s"] is None
+        assert cleared.json()["success"] is False
+    # Missing frame timestamps cannot map playback time to monotonic ns.
+    update_sync(root, 1, {"success": None})
+    with TestClient(create_app(root)) as client:
+        assert (
+            client.post("/api/datasets/demo_v30/episodes/1/annotation", json={"critical_phase_time_s": 0.0}).status_code
+            == 422
+        )
